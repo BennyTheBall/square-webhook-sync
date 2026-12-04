@@ -2,6 +2,7 @@ import {
   extractInventoryCounts,
   getCatalogWebhookUpdatedAt,
   getCurrentSquareQuantity,
+  getSquareQuantitiesByCatalogObject,
   isCatalogVersionUpdated,
   normalizeCatalogVariations,
   retrieveCatalogObject,
@@ -69,6 +70,15 @@ async function recordResult(db, result, context = {}) {
   }
 }
 
+function syncAmazonInventory({ db, config, skuRecord, quantity }) {
+  return syncAmazon({
+    config: config.amazon,
+    skuRecord,
+    quantity,
+    saveMapping: db.saveAmazonSku && ((amazonSku) => db.saveAmazonSku({ skuRecord, amazonSku })),
+  });
+}
+
 async function syncMarketplace({ db, config, marketplace, skuRecord, quantity, eventId }) {
   if (marketplace.startsWith('shopify:')) {
     const storeKey = marketplace.slice('shopify:'.length);
@@ -90,7 +100,11 @@ async function syncMarketplace({ db, config, marketplace, skuRecord, quantity, e
   }
 
   if (marketplace === 'amazon') {
-    return syncAmazon({ config: config.amazon, skuRecord, quantity });
+    if (config.amazon.enabled) {
+      const latest = await getSquareQuantitiesByCatalogObject({ config, catalogObjectIds: [skuRecord.Token] });
+      quantity = latest.get(skuRecord.Token);
+    }
+    return syncAmazonInventory({ db, config, skuRecord, quantity });
   }
 
   throw new Error(`Unsupported retry marketplace: ${marketplace}`);
@@ -312,7 +326,7 @@ export async function processSquareEvent({ db, config, eventId, payload }) {
     }
 
     try {
-      const result = await syncAmazon({ config: config.amazon, skuRecord, quantity: count.quantity });
+      const result = await syncAmazonInventory({ db, config, skuRecord, quantity: count.quantity });
       const message = result.message || `set to ${result.quantity ?? count.quantity}`;
       await recordResult(db, {
         eventId,

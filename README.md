@@ -10,6 +10,7 @@ Replacement for the hand-coded Square inventory webhook processor. It accepts Sq
 - Shopify uses Admin GraphQL `2026-07` and `inventorySetQuantities`, replacing deprecated `inventorySetOnHandQuantities`.
 - Multiple Shopify stores are supported. The existing Strawberry store can reuse the legacy `ShopifyID` column; NewWithTags can use Shopify's newer expiring offline token flow and should stay disabled for sync until its domain, app credentials, token, and location ID are ready.
 - Marketplace results are written per channel for easier troubleshooting.
+- Amazon inventory uses the mapped `SKU_Temp.AmazonSKU` when present. For a blank mapping the webhook searches the seller's listings by a valid GTIN or barcode, saves only an unambiguous seller-fulfilled match, and records the mapping in `SKU_History`. Missing or conflicting matches are reported as skips. A submitted quantity is logged as accepted only when Amazon confirms acceptance in its response.
 - Square catalog changes update both `SKU_Temp` and `SKU`, including price, cost, vendor, category, tax, GTIN, description, variation name, alert fields, quantity, and deletion state. Per-field changes are written to `SKU_History` using the existing `FieldName`, `OldValue`, `NewValue`, `Changed` format.
 
 ## Setup

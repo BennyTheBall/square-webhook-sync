@@ -45,6 +45,7 @@ export function createDb(config) {
     listActiveCatalogRecords: () => listActiveCatalogRecords(pool, tables),
     markMissingSquareCatalogDeleted: (record, changedAt) => markMissingSquareCatalogDeleted(pool, tables, record, changedAt),
     updateShopifyId: ({ skuRecord, shopifyId }) => updateShopifyId(pool, tables, skuRecord, shopifyId, new Date()),
+    saveAmazonSku: ({ skuRecord, amazonSku }) => saveAmazonSku(pool, tables, skuRecord, amazonSku),
     getShopifyToken: (storeKey) => getShopifyToken(pool, storeKey),
     saveShopifyToken: (token) => saveShopifyToken(pool, token),
     getDailySummaryEmail: (summaryDate) => getDailySummaryEmail(pool, summaryDate),
@@ -188,7 +189,7 @@ export async function hasFailedSyncResults(db, eventId) {
 
 export async function findSkuRecord(db, tables, squareToken) {
   const [rows] = await db.execute(
-    `SELECT ID, Token, SKU, ItemName, VarName, Quantity, ShopifyID, AmazonSKU, Vendor
+    `SELECT ID, Token, SKU, GTIN, ItemName, VarName, Quantity, ShopifyID, AmazonSKU, Vendor
        FROM ${escapeId(tables.skuTemp || tables.sku)}
       WHERE Token = :squareToken AND Deleted IS NULL
       LIMIT 1`,
@@ -820,6 +821,39 @@ export async function updateShopifyId(db, tables, skuRecord, inventoryItemId, ch
   );
 
   return { changed: true };
+}
+
+export async function saveAmazonSku(pool, tables, skuRecord, amazonSku) {
+  const table = escapeId(tables.skuTemp || tables.sku);
+  const db = await pool.getConnection();
+  const params = { id: skuRecord.ID, token: skuRecord.Token, sku: skuRecord.SKU, amazonSku };
+  try {
+    await db.beginTransaction();
+    const [result] = await db.execute(
+      `UPDATE ${table} AS item
+         LEFT JOIN ${table} AS conflict
+           ON conflict.ID <> item.ID AND conflict.Deleted IS NULL
+          AND (conflict.SKU = item.SKU OR conflict.AmazonSKU = :amazonSku)
+          SET item.AmazonSKU = :amazonSku
+        WHERE item.ID = :id AND item.Token = :token AND item.SKU = :sku AND item.Deleted IS NULL
+          AND NULLIF(TRIM(item.AmazonSKU), '') IS NULL AND conflict.ID IS NULL`,
+      params
+    );
+    if (result.affectedRows === 1) {
+      await db.execute(
+        `INSERT INTO ${escapeId(tables.skuHistory)}
+           SET SKU = :sku, FieldName = 'AmazonSKU', OldValue = :oldValue, NewValue = :amazonSku, Changed = :changed`,
+        { ...params, oldValue: skuRecord.AmazonSKU ?? '', changed: new Date() }
+      );
+    }
+    await db.commit();
+    return result.affectedRows === 1;
+  } catch (error) {
+    await db.rollback();
+    throw error;
+  } finally {
+    db.release();
+  }
 }
 
 export async function recordSyncResult(

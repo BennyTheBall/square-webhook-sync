@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 
 const SERVICE = 'execute-api';
+const identifierTypes = { 8: 'GTIN', 12: 'UPC', 13: 'EAN', 14: 'GTIN' };
+const accessTokens = new WeakMap();
 
 export function amazonAdvertisedQuantity({ skuRecord, quantity, random = Math.random }) {
   const vendor = skuRecord.Vendor || skuRecord.vendor || '';
@@ -11,7 +13,7 @@ export function amazonAdvertisedQuantity({ skuRecord, quantity, random = Math.ra
   return quantity;
 }
 
-async function getAmazonAccessToken(config) {
+async function requestAmazonAccessToken(config) {
   const response = await fetch(config.lwaTokenUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -21,13 +23,33 @@ async function getAmazonAccessToken(config) {
       client_id: config.clientId,
       client_secret: config.clientSecret,
     }),
+    signal: AbortSignal.timeout(15000),
   });
 
   const body = await response.json().catch(() => ({}));
   if (!response.ok || !body.access_token) {
     throw new Error(`Amazon LWA token failed: ${response.status} ${JSON.stringify(body).slice(0, 500)}`);
   }
-  return body.access_token;
+  return { value: body.access_token, expiresAt: Date.now() + (Number(body.expires_in) || 0) * 1000 };
+}
+
+async function getAmazonAccessToken(config) {
+  let cached = accessTokens.get(config);
+  if (cached && (cached.pending || cached.expiresAt > Date.now() + 60000)) {
+    return (await cached.promise).value;
+  }
+  cached = { pending: true, promise: requestAmazonAccessToken(config) };
+  accessTokens.set(config, cached);
+  try {
+    const token = await cached.promise;
+    cached.expiresAt = token.expiresAt;
+    return token.value;
+  } catch (error) {
+    accessTokens.delete(config);
+    throw error;
+  } finally {
+    cached.pending = false;
+  }
 }
 
 function hmac(key, value, encoding) {
@@ -79,7 +101,46 @@ function signRequest({ config, method, url, body, accessToken }) {
   };
 }
 
-export async function syncAmazon({ config, skuRecord, quantity }) {
+function barcodeIdentifier(value) {
+  const barcode = String(value ?? '').trim();
+  const type = identifierTypes[barcode.length];
+  if (!type || !/^\d+$/.test(barcode)) return null;
+  const sum = [...barcode].reverse().reduce((total, digit, i) => total + Number(digit) * (i % 2 ? 3 : 1), 0);
+  return sum % 10 === 0 ? { barcode, type } : null;
+}
+
+export async function findAmazonListingByBarcode({ config, skuRecord }) {
+  const identifier = barcodeIdentifier(skuRecord.GTIN) || barcodeIdentifier(skuRecord.SKU);
+  if (!identifier) return { message: 'Missing Amazon SKU; no valid barcode for listing lookup' };
+
+  const url = new URL(`${config.endpoint}/listings/2021-08-01/items/${encodeURIComponent(config.sellerId)}`);
+  url.search = new URLSearchParams({
+    marketplaceIds: config.marketplaceId,
+    identifiers: identifier.barcode,
+    identifiersType: identifier.type,
+    includedData: 'fulfillmentAvailability',
+    pageSize: '2',
+  });
+  const response = await fetch(url, {
+    headers: { 'x-amz-access-token': await getAmazonAccessToken(config) },
+    signal: AbortSignal.timeout(15000),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || !Array.isArray(body?.items)) {
+    throw new Error(`Amazon barcode lookup failed: ${response.status} ${JSON.stringify(body?.errors ?? []).slice(0, 500)}`);
+  }
+  if (body.items.length > 1 || body.numberOfResults > 1 || body.pagination?.nextToken) {
+    return { message: 'Missing Amazon SKU; barcode matches multiple Amazon listings' };
+  }
+  const listing = body.items[0];
+  if (!listing?.sku) return { message: 'Missing Amazon SKU; no Amazon listing found by barcode' };
+  const channel = config.fulfillmentChannelCode || 'DEFAULT';
+  const availability = listing.fulfillmentAvailability?.find((entry) => entry.fulfillmentChannelCode === channel);
+  if (!availability) return { message: 'Missing Amazon SKU; listing has no matching seller-fulfilled channel' };
+  return { amazonSku: listing.sku, liveQuantity: availability.quantity };
+}
+
+export async function syncAmazon({ config, skuRecord, quantity, saveMapping }) {
   if (!config.enabled) {
     return { status: 'skipped', message: 'Amazon disabled' };
   }
@@ -87,9 +148,17 @@ export async function syncAmazon({ config, skuRecord, quantity }) {
     return { status: 'skipped', message: 'Missing Amazon credentials' };
   }
 
-  const amazonSku = skuRecord.AmazonSKU || skuRecord.amazon_sku;
+  let amazonSku = String(skuRecord.AmazonSKU || skuRecord.amazon_sku || '').trim();
+  let discovered = false;
   if (!amazonSku) {
-    return { status: 'skipped', message: 'Missing Amazon SKU' };
+    if (!saveMapping) return { status: 'skipped', message: 'Missing Amazon SKU' };
+    const lookup = await findAmazonListingByBarcode({ config, skuRecord });
+    if (!lookup.amazonSku) return { status: 'skipped', message: lookup.message };
+    if (!(await saveMapping(lookup.amazonSku))) {
+      return { status: 'skipped', message: 'Missing Amazon SKU; mapping changed or conflicts with another active record' };
+    }
+    amazonSku = lookup.amazonSku;
+    discovered = true;
   }
 
   const advertisedQuantity = amazonAdvertisedQuantity({ skuRecord, quantity });
@@ -97,7 +166,7 @@ export async function syncAmazon({ config, skuRecord, quantity }) {
     productType: config.productType || 'PRODUCT',
     patches: [
       {
-        op: 'replace',
+        op: 'merge',
         path: '/attributes/fulfillment_availability',
         value: [
           {
@@ -115,11 +184,13 @@ export async function syncAmazon({ config, skuRecord, quantity }) {
   url.searchParams.set('issueLocale', 'en_US');
   const headers = signRequest({ config, method: 'PATCH', url: url.toString(), body, accessToken });
 
-  const response = await fetch(url, { method: 'PATCH', headers, body });
-  const responseText = await response.text();
-  if (!response.ok) {
-    throw new Error(`Amazon listings patch failed: ${response.status} ${responseText.slice(0, 500)}`);
+  const response = await fetch(url, { method: 'PATCH', headers, body, signal: AbortSignal.timeout(15000) });
+  const submission = await response.json().catch(() => null);
+  if (!response.ok || submission?.status !== 'ACCEPTED') {
+    const details = submission?.issues || submission?.errors || [];
+    throw new Error(`Amazon listings patch not accepted: ${response.status} ${submission?.status || ''} ${JSON.stringify(details).slice(0, 500)}`.trim());
   }
 
-  return { status: 'success', externalId: amazonSku, quantity: advertisedQuantity };
+  const message = `Amazon accepted quantity ${advertisedQuantity}${discovered ? ' (seller SKU matched by barcode)' : ''}${submission.submissionId ? `; submission ${submission.submissionId}` : ''}`;
+  return { status: 'success', externalId: amazonSku, quantity: advertisedQuantity, message };
 }
