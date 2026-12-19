@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": { "shadow": "node monitor.js" },
+  "dependencies": { "@aws-sdk/client-sqs": "3.1191.0" }
+}
