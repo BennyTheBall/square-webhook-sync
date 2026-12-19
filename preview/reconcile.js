@@ -89,8 +89,8 @@ export async function reconcile({ previous, feeds, catalog, countsFor, locationI
       exclusions.historicalOrders++;
       continue;
     }
-    const local = row.items.filter(item => !item.supplier);
-    exclusions.supplierLines += row.items.length - local.length;
+    const local = row.items.filter(item => !item.supplier && item.quantity > 0);
+    exclusions.supplierLines += row.items.filter(item => item.supplier).length;
     if (!local.length) continue;
     const items = [];
     const mappings = new Map(row.mappings);

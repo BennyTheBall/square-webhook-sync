@@ -35,6 +35,13 @@ const stock = (quantity) => ({
 const feeds = Object.fromEntries(sources.map((s) => [s, async () => []]));
 const options = { feeds, previous: [], countsFor: async () => [stock(4)], catalog, now, since, locationId };
 
+test('zeroed supplier lines in the saved journal need no catalog mapping', async () => {
+  const previous = [{ ...order('3850'), items: [{ sku: 'external', supplier: false, quantity: 0 }] }];
+  const { report } = await reconcile({ ...options, previous });
+  assert.deepEqual(report.review, []);
+  assert.deepEqual(report.holds, []);
+});
+
 test('mixed Collective baskets keep the local line and exclude only assigned supplier units', async () => {
   const row = shop('mixed');
   row.lineItems.nodes.push({ id: 'ext', sku: 'external', currentQuantity: 1 });
