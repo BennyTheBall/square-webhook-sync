@@ -114,6 +114,7 @@ export function preview(events, locationId, { poolManual = false, blocked = new 
   const review = [];
   const manual = [];
   const matches = new Map();
+  const matchedReceipts = [];
   for (const [receiptId, receipt] of receipts) {
     const automatic = references.get(receipt.reference);
     const key = links.get(receiptId) ?? automatic;
@@ -152,13 +153,16 @@ export function preview(events, locationId, { poolManual = false, blocked = new 
       continue;
     }
     for (const receipt of candidates) {
+      let confirmed = true;
       for (const [token, qty] of totals(receipt.items)) {
         if (!counts.get(token)?.includedReceipts.includes(receipt.receiptId)) {
+          confirmed = false;
           review.push({ receiptId: receipt.receiptId, token, reason: 'Awaiting Square deduction' });
           continue;
         }
         remaining.set(token, remaining.get(token) - qty);
       }
+      if (confirmed) matchedReceipts.push(receipt.receiptId);
     }
   }
 
@@ -232,5 +236,5 @@ export function preview(events, locationId, { poolManual = false, blocked = new 
           : { shopify: available, nwt: available, amazon: available, walmart: available },
     });
   }
-  return { inventory, holds, review, pooled };
+  return { inventory, holds, review, pooled, matchedReceipts };
 }

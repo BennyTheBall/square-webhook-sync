@@ -142,6 +142,7 @@ export async function reconcile({ previous, feeds, catalog, countsFor, locationI
   }
   return {
     changes,
+    journal,
     report: { mode: 'shadow', complete, stats, exclusions, ...result, review: [...review, ...result.review] },
   };
 }

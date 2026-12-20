@@ -49,13 +49,13 @@ const feeds = {
 
 const { smtp, from } = config.summaryEmail;
 const send = env.SHADOW_EMAIL_TO
-  ? async (day, text) => {
+  ? async ({ subject, text, html }) => {
       const { password, user, ...options } = smtp;
       const mailer = nodemailer.createTransport({
         ...options,
         auth: user ? { user, pass: password } : undefined,
       });
-      await mailer.sendMail({ from, to: env.SHADOW_EMAIL_TO, subject: 'Reservation shadow ' + day, text });
+      await mailer.sendMail({ from, to: env.SHADOW_EMAIL_TO, subject, text, html });
     }
   : null;
 

@@ -1,5 +1,6 @@
 import { escapeId } from 'mysql2';
 import { reconcile } from './reconcile.js';
+import { buildEmail } from './email.js';
 
 export function schedule(now, previous, fullDay, pending) {
   const local = new Intl.DateTimeFormat('sv-SE', {
@@ -28,20 +29,6 @@ export async function wake(pool, channel) {
   ]);
 }
 
-export function summary(report) {
-  return [
-    'SHADOW ONLY - no inventory writes',
-    'Source records: ' + JSON.stringify(report.stats),
-    'Pooled register receipts: ' + report.pooled.length,
-    'Open reservations: ' + report.holds.length,
-    ...report.holds.map((h) => h.key + ' ' + h.token + ' x' + h.quantity),
-    'Needs review: ' + report.review.length,
-    ...report.review.map((r) => JSON.stringify(r)),
-    'Variation | Square | Held | Available',
-    ...report.inventory.map((i) => [i.token, i.square ?? '?', i.reserved, i.available ?? '?'].join(' | ')),
-  ].join('\n');
-}
-
 export async function cycle({ db, config, feeds, countsFor, send, force = false, now = Date.now() }) {
   const conn = await db.pool.getConnection();
   const locationId = config.square.locationId;
@@ -62,11 +49,12 @@ export async function cycle({ db, config, feeds, countsFor, send, force = false,
     if (!force && !plan.due && !email) return;
 
     const [catalog] = await conn.query(
-      'SELECT Token,GTIN,SKU,AmazonSKU FROM ' + escapeId(config.tables.skuTemp) + ' WHERE Deleted IS NULL',
+      'SELECT Token,GTIN,SKU,AmazonSKU' + (email ? ',ItemName,VarName' : '') +
+      ' FROM ' + escapeId(config.tables.skuTemp) + ' WHERE Deleted IS NULL',
     );
     const [events] = await conn.query('SELECT payload FROM shadow_events');
     const previous = events.map((e) => (typeof e.payload === 'string' ? JSON.parse(e.payload) : e.payload));
-    const { changes, report } = await reconcile({
+    const { changes, report, journal } = await reconcile({
       previous,
       feeds,
       catalog,
@@ -96,7 +84,7 @@ export async function cycle({ db, config, feeds, countsFor, send, force = false,
     }
     await conn.commit();
     if (email) {
-      await send(plan.day, summary(report));
+      await send(buildEmail(report, journal.values(), catalog, now));
       await conn.execute('INSERT INTO shadow_email (report_day) VALUES (?)', [plan.day]);
     }
     return report;
