@@ -57,7 +57,17 @@ export async function reconcile({ previous, feeds, catalog, countsFor, locationI
         if (old && old.version > row.version) continue;
         if (old && old.version === row.version) {
           const { mappings, ...snapshot } = old;
-          if (!isDeepStrictEqual(JSON.parse(JSON.stringify(row)), snapshot))
+          const incoming = JSON.parse(JSON.stringify(row));
+          // Shopify reads barcodes from the live variant, not the original order.
+          // Preserve a missing barcode only when the full order otherwise agrees.
+          if (source === 'shopify' || source === 'nwt') {
+            for (const [i, item] of incoming.items.entries()) {
+              const prior = snapshot.items[i];
+              if (item.sku && item.sku === prior?.sku && !item.barcode && prior.barcode)
+                item.barcode = prior.barcode;
+            }
+          }
+          if (!isDeepStrictEqual(incoming, snapshot))
             throw new Error('Conflicting revision');
           continue;
         }
@@ -85,7 +95,8 @@ export async function reconcile({ previous, feeds, catalog, countsFor, locationI
     }
     if (row.type === 'sale') sales.push(row);
     if (row.type !== 'order') continue;
-    if (row.shippedAt > 0 && row.shippedAt < baseline.start - 86400000) {
+    const shipmentCutoff = baseline.resetAt ?? baseline.start - 86400000;
+    if (row.shippedAt > 0 && row.shippedAt < shipmentCutoff) {
       exclusions.historicalOrders++;
       continue;
     }

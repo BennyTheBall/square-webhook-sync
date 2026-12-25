@@ -55,6 +55,27 @@ test('mixed Collective baskets keep the local line and exclude only assigned sup
   assert.equal(report.complete, true);
 });
 
+test('explicit reset hides previous shipments and receipts, retaining open and newly shipped orders', async () => {
+  const baseline = { type: 'baseline', id: locationId, start: now, resetAt: now };
+  const previous = [baseline, order('open'), { ...order('old'), shippedAt: now - 1 },
+    { ...order('today'), shippedAt: now }, { type: 'receipt', receiptId: 'old', completedAt: now - 1 }];
+  const { report } = await reconcile({ ...options, previous });
+  assert.equal(report.holds.length, 2);
+  assert.equal(report.exclusions.historicalOrders, 1);
+  assert.equal(report.exclusions.historicalReceipts, 1);
+});
+
+test('missing live Shopify variant does not reject the entire order feed', async () => {
+  const latest = order('1');
+  delete latest.items[0].barcode;
+  const run = () => reconcile({ ...options, previous: [order('1')], feeds: { ...feeds, shopify: async () => [latest,order('2')] } });
+  const { report } = await run();
+  assert.equal(report.stats.shopify, 2);
+  assert.equal(report.holds.length, 2);
+  latest.items[0].quantity++;
+  assert.equal((await run()).report.stats.shopify, undefined);
+});
+
 test('a later scan cannot age out an outstanding shipment', async () => {
   const old = { ...order('old'), shippedAt: Date.parse(since) - 2 * 86400000 };
   const recent = { ...order('recent'), shippedAt: now };
