@@ -36,6 +36,16 @@ function catalogIndex(catalog) {
   };
 }
 
+function comparableOrder(row) {
+  // Shopify returns the current variant barcode, not a historical order field.
+  // Keep the saved barcode for matching. Without a SKU the barcode is identity.
+  const items = row.items.filter(item => !item.supplier).map(item => {
+    const { barcode, ...line } = item;
+    return item.sku ? line : item;
+  });
+  return items.length ? { ...row, items } : null;
+}
+
 export async function reconcile({ previous, feeds, catalog, countsFor, locationId, now, since }) {
   const journal = new Map(previous.map((row) => [key(row), row]));
   const changes = new Map();
@@ -58,17 +68,11 @@ export async function reconcile({ previous, feeds, catalog, countsFor, locationI
         if (old && old.version === row.version) {
           const { mappings, ...snapshot } = old;
           const incoming = JSON.parse(JSON.stringify(row));
-          // Shopify reads barcodes from the live variant, not the original order.
-          // Preserve a missing barcode only when the full order otherwise agrees.
-          if (source === 'shopify' || source === 'nwt') {
-            for (const [i, item] of incoming.items.entries()) {
-              const prior = snapshot.items[i];
-              if (item.sku && item.sku === prior?.sku && !item.barcode && prior.barcode)
-                item.barcode = prior.barcode;
-            }
-          }
-          if (!isDeepStrictEqual(incoming, snapshot))
-            throw new Error('Conflicting revision');
+          const shop = source === 'shopify' || source === 'nwt';
+          const same = shop
+            ? isDeepStrictEqual(comparableOrder(incoming), comparableOrder(snapshot))
+            : isDeepStrictEqual(incoming, snapshot);
+          if (!same) throw new Error('Conflicting revision');
           continue;
         }
         updates.set(id, JSON.parse(JSON.stringify({ ...row, mappings: old?.mappings })));

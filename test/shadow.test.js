@@ -76,6 +76,35 @@ test('missing live Shopify variant does not reject the entire order feed', async
   assert.equal((await run()).report.stats.shopify, undefined);
 });
 
+test('Shopify catalog edits and Collective changes do not block other orders', async () => {
+  const old = order('3977');
+  old.items[0].barcode = null;
+  const supplier = { ...order('4052'), items: [{ supplier: true, quantity: 4, barcode: 'old' }] };
+  const incoming = [
+    { ...old, items: [{ ...old.items[0], barcode: 'Flowers002' }] },
+    { ...supplier, items: [{ supplier: true, quantity: 2 }] },
+    order('new'),
+  ];
+  const { report, journal } = await reconcile({
+    ...options, previous: [old, supplier], feeds: { ...feeds, shopify: async () => incoming },
+  });
+  assert.equal(report.stats.shopify, 3);
+  assert.equal(report.holds.length, 2);
+  assert.equal(report.review.length, 0);
+  assert.equal([...journal.values()].find(o => o.orderId === '3977').items[0].barcode, null);
+});
+
+test('Collective-only edits in a mixed order are ignored but local units are checked', async () => {
+  const mixed = order('mixed');
+  mixed.items.push({ supplier: true, quantity: 1 });
+  const changed = structuredClone(mixed);
+  changed.items[1].quantity = 2;
+  const run = () => reconcile({ ...options, previous: [mixed], feeds: { ...feeds, shopify: async () => [changed] } });
+  assert.equal((await run()).report.holds.length, 1);
+  changed.items[0].quantity = 2;
+  assert.equal((await run()).report.stats.shopify, undefined);
+});
+
 test('a later scan cannot age out an outstanding shipment', async () => {
   const old = { ...order('old'), shippedAt: Date.parse(since) - 2 * 86400000 };
   const recent = { ...order('recent'), shippedAt: now };
