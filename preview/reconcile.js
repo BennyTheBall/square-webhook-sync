@@ -46,7 +46,7 @@ function comparableOrder(row) {
   return items.length ? { ...row, items } : null;
 }
 
-export async function reconcile({ previous, feeds, catalog, countsFor, locationId, now, since }) {
+export async function reconcile({ previous, feeds, catalog, countsFor, locationId, now, since, verified = [] }) {
   const journal = new Map(previous.map((row) => [key(row), row]));
   const changes = new Map();
   const review = [];
@@ -112,6 +112,8 @@ export async function reconcile({ previous, feeds, catalog, countsFor, locationI
     for (const item of local) {
       const identity = JSON.stringify([item.sku, item.barcode]);
       const candidates = resolve(row.channel, item);
+      const exact = verified.find(v => v.orderId === row.orderId && v.SKU === item.sku);
+      if (exact && !candidates.includes(exact.Token)) candidates.push(exact.Token);
       const resolved = candidates.length === 1 ? candidates[0] : null;
       const variationId = mappings.get(identity) || resolved;
       if (!resolved || resolved !== variationId) {

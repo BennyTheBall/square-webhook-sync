@@ -7,6 +7,7 @@ import { squareFeed, countsFor } from '../preview/squareFeed.js';
 import { reconcile, sources } from '../preview/reconcile.js';
 import { notificationApp, pollQueue } from '../preview/notifications.js';
 import { schedule, cycle } from '../preview/store.js';
+import { recheck } from '../preview/recheck.js';
 
 const now = Date.parse('2026-12-10T15:00:00Z');
 const since = '2026-12-09T00:00:00Z';
@@ -34,6 +35,34 @@ const stock = (quantity) => ({
 });
 const feeds = Object.fromEntries(sources.map((s) => [s, async () => []]));
 const options = { feeds, previous: [], countsFor: async () => [stock(4)], catalog, now, since, locationId };
+
+test('report verifies exact live SKU and Square deduction without changing the saved review', async () => {
+  const receipt = { type:'receipt',receiptId:'r',locationId,version:1,transactions:['tx'],
+    reference:'Shopify #1',completed:true,completedAt:now,items:[{variationId:'v',quantity:1}] };
+  const sale = { type:'sale',id:'a',transaction:'tx',variationId:'v',quantity:1,occurred:now-100 };
+  const previous = [order('1'),receipt,sale];
+  const opts = {...options,previous,catalog:[]};
+  const { report, journal } = await reconcile(opts);
+  const readers = {order:async()=>order('1'),receipt:async()=>receipt,variation:async()=>({sku:'s'})};
+  const run = () => recheck({...opts,report,journal,readers});
+  assert.deepEqual((await run()).matchedReceipts,['r']);
+  assert.equal(report.review.length,2);
+  readers.variation = async()=>({sku:'wrong'});
+  assert.equal((await run()).review.length,2);
+  readers.variation = async()=>({sku:'s'});
+  sale.quantity = 2;
+  assert.equal((await run()).review[0].reason,'Awaiting Square deduction');
+  readers.order = async()=>{throw new Error('unavailable')};
+  assert.equal((await run()).complete,false);
+});
+
+test('direct order recheck reads a repaired variant SKU even with unchanged timestamp', async () => {
+  const row = shop('4020');
+  row.lineItems.nodes[0] = { sku:null,currentQuantity:1,variant:{sku:'s',barcode:'123'} };
+  const store = {domain:'site',key:'strawberry',accessMethod:'admin_token',accessToken:'test'};
+  const fresh = await shopFeed(store,{},null,async()=>({data:{order:row}}),'4020');
+  assert.equal(fresh.items[0].sku,'s');
+});
 
 test('zeroed supplier lines in the saved journal need no catalog mapping', async () => {
   const previous = [{ ...order('3850'), items: [{ sku: 'external', supplier: false, quantity: 0 }] }];

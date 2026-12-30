@@ -5,6 +5,7 @@ import mysql from 'mysql2/promise';
 import { amazonFeed, walmartFeed, shopFeed } from './feeds.js';
 import { countsFor, squareFeed } from './squareFeed.js';
 import { cycle, wake } from './store.js';
+import { reviewReaders } from './recheck.js';
 import { notificationApp, sqsQueue, pollQueue } from './notifications.js';
 
 const env = process.env;
@@ -64,6 +65,7 @@ async function run(force = false) {
     config,
     db,
     feeds,
+    readers: reviewReaders(config, db, { shopify: strawberry, nwt }),
     force,
     send: force ? null : send,
     countsFor: (tokens, now) => countsFor(config.square, tokens, now),

@@ -130,7 +130,7 @@ const query = `query ShadowOrders($after:String,$filter:String!){
   }
 }`;
 
-export async function shopFeed(store, db, since, read = json) {
+export async function shopFeed(store, db, since, read = json, orderId = null) {
   const domain = shopDomain(store.domain);
   const token = await getAccessToken(store, db);
   if (!token) throw new Error('Missing Shopify credentials');
@@ -143,7 +143,12 @@ export async function shopFeed(store, db, since, read = json) {
     if (body.errors?.length) throw new Error('Shopify order query failed');
     return body.data;
   }
-  const rows = await pages(async (after) => {
+  const rows = orderId ? [(await graphql(`query Review($id:ID!){
+    order(id:$id){id name createdAt updatedAt cancelledAt test displayFulfillmentStatus
+      fulfillments(first:20){createdAt} tags sourceName
+      lineItems(first:40){pageInfo{hasNextPage endCursor}
+        nodes{id sku currentQuantity isGiftCard variant{sku barcode}}}}
+  }`, { id: orderId })).order] : await pages(async (after) => {
     const { orders: { nodes, pageInfo } } = await graphql(query, { after, filter: "updated_at:>='" + since + "'" });
     if (pageInfo.hasNextPage && !pageInfo.endCursor) throw new Error('Missing cursor');
     return [nodes, pageInfo.hasNextPage && pageInfo.endCursor];
@@ -164,7 +169,7 @@ export async function shopFeed(store, db, since, read = json) {
       if (after) {
         const { order } = await graphql(`query MoreLines($id:ID!, $after:String!){
           order(id:$id){updatedAt lineItems(first:100,after:$after){
-            pageInfo{hasNextPage endCursor} nodes{id sku currentQuantity isGiftCard variant{barcode}}}}
+            pageInfo{hasNextPage endCursor} nodes{id sku currentQuantity isGiftCard variant{sku barcode}}}}
         }`, { id: row.id, after });
         if (order.updatedAt !== row.updatedAt) throw new Error('Shopify basket changed');
         lines = order.lineItems;
@@ -174,6 +179,14 @@ export async function shopFeed(store, db, since, read = json) {
       return [lines.nodes, hasNextPage && endCursor];
     });
     row.lineItems = { nodes, pageInfo: { hasNextPage: false } };
+  }
+  if (orderId) {
+    const row = rows[0];
+    if (!row || row.id !== orderId || row.test) throw new Error('Order unavailable');
+    for (const item of row.lineItems.nodes) item.sku ||= item.variant?.sku;
+    const result = shopOrder(store.key === 'nwt' ? 'nwt' : 'shopify', domain, row);
+    if (!result) throw new Error('Missing order lines');
+    return { ...result, onHold: row.displayFulfillmentStatus === 'ON_HOLD' };
   }
   return rows
     .filter((row) => !row.test)

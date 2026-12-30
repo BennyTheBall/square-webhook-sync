@@ -1,6 +1,7 @@
 import { escapeId } from 'mysql2';
 import { reconcile } from './reconcile.js';
 import { buildEmail } from './email.js';
+import { recheck } from './recheck.js';
 
 export function schedule(now, previous, fullDay, pending) {
   const local = new Intl.DateTimeFormat('sv-SE', {
@@ -29,7 +30,7 @@ export async function wake(pool, channel) {
   ]);
 }
 
-export async function cycle({ db, config, feeds, countsFor, send, force = false, now = Date.now() }) {
+export async function cycle({ db, config, feeds, countsFor, readers, send, force = false, now = Date.now() }) {
   const conn = await db.pool.getConnection();
   const locationId = config.square.locationId;
   try {
@@ -84,7 +85,10 @@ export async function cycle({ db, config, feeds, countsFor, send, force = false,
     }
     await conn.commit();
     if (email) {
-      await send(buildEmail(report, journal.values(), catalog, now));
+      const emailRows = [];
+      const checked = await recheck({ report, journal, catalog, readers, countsFor, locationId, now, emailRows });
+      await send(buildEmail(checked, emailRows.length ? emailRows : journal.values(), catalog, now));
+      console.log('Shadow email review:', report.review.length, 'before,', checked.review.length, 'after');
       await conn.execute('INSERT INTO shadow_email (report_day) VALUES (?)', [plan.day]);
     }
     return report;

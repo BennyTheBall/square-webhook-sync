@@ -154,7 +154,7 @@ export function buildEmail(report, events, catalog, now) {
     report.review.map((issue) => {
       const r = receipts.get(issue.receiptId);
       const o = orders.get(issue.key) || byId.get(issue.orderId);
-      const when = o?.createdAt || r?.completedAt;
+      const when = o?.createdAt || r?.completedAt || issue.createdAt;
       const label = o
         ? orderName(o)
         : r
@@ -162,6 +162,7 @@ export function buildEmail(report, events, catalog, now) {
             (r.completedAt ? '\n' + clock.format(r.completedAt) : '')
           : names[issue.source] || 'Square';
       const info =
+        issue.detail ||
         issue.sku ||
         issue.barcode ||
         (issue.token && product(issue.token)) ||
